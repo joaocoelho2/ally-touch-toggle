@@ -1,42 +1,65 @@
-# Ally Touch Toggle v0.3
+# Ally Touch Toggle
 
-Experimental Windows 11 x64 utility for handheld gaming PCs. Maps a global F17 hotkey to the physical HID touchscreen, independently of controller drivers. No AutoHotkey required. Uses Windows PowerShell and the built-in PnpDevice module.
+**v0.4.0-alpha.4 · Experimental · Unsigned · Awaiting on-device testing**
 
-## Quick start
-1. Keep a USB keyboard or mouse available for recovery.
-2. In WinHanced, bind M2 to F17 in the active controller layout.
-3. Run AllyTouchToggle.exe and accept the administrator prompt. Leave automatic startup off. The utility attempts to enable touch and displays the confirmed state.
-4. Press M2 on the desktop, check touch is disabled, then press again and check touch works. Test in borderless fullscreen after desktop testing.
+A lightweight Windows 11 x64 utility for the ROG Xbox Ally X and similar handhelds with a single standards-compliant HID touchscreen. It uses native Windows APIs and the built-in Windows PowerShell, PnpDevice and ScheduledTasks modules. No AutoHotkey, controller driver, separate runtime, account, network access or telemetry. WinHanced is only needed if you want to map your Ally's rear paddle to F17 through it.
 
-## Shortcuts
-- F17: toggle touch.
-- Ctrl+Alt+F11: restore touch.
-- Ctrl+Alt+F10: restore touch and exit.
-- Recovery: run `AllyTouchToggle.exe --restore` from a keyboard or mouse, or enable HID-compliant touch screen in Device Manager.
+## First test on the Ally
 
-The utility refuses to change devices unless exactly one present HID touchscreen is identified by its standard compatible ID. It checks the device problem code after changing it. It does not automatically restore touch after a crash or forced termination. Do not enable startup until both toggle directions have been tested. Notifications are native non-activating text windows on the primary display; exclusive fullscreen can obscure them. No sounds. This initial build uses standard Windows notification-window colors.
+1. Keep a working USB keyboard and mouse connected. If v0.3 is already running, disable its startup via Ctrl+Alt+F9 → No, then use Ctrl+Alt+F10 to restore touch and exit. A legacy v0.3 scheduled task, if registered, is called `AllyTouchToggle`; v0.4 does not modify it.
+2. Extract the unsigned executable into a local folder. Check the SHA-256 against the build artifact. Only run it if you trust the source. Accept the Windows administrator prompt so the app can change the touchscreen device state.
+3. On the desktop, check touch works at launch. Bind **M2 → F17** in WinHanced's active layout. Press M2 once, verify touch is off, and press it again to verify touch is back. Check the red/green notice appears for about two seconds with no sound and no focus change.
+4. Toggle off and press **Ctrl+Alt+F11** on the keyboard. Verify touch comes back. Then test **Ctrl+Alt+F10** from off and confirm touch is restored before the tray icon exits. The tray icon may appear in Windows' hidden icons overflow.
+5. Repeat the M2 test from a borderless fullscreen game and check the game retains keyboard/controller input. An exclusive-fullscreen game may draw above the notification.
+6. Only after passing these checks, enable **Start with Windows** in the tray, accept the prompt, then sign out and back in with the keyboard and mouse available. Verify the app appears in the tray, no extra UAC prompt appears, and touch is enabled at login. Test turning the option back off too.
 
-## Startup safety
-Every normal launch (including scheduled startup at login) attempts to enable the touchscreen, even if it was disabled before shutdown. If already enabled, no device change is made. An error notification means restoration could not be confirmed; use the recovery instructions. This does not restore touch before login or if the startup task fails.
+### If the touchscreen is not detected
 
-## Optional startup
+In the tray, use **Check touchscreen (read-only)**, then open **Last diagnostic…** if Windows could not confirm the state. You can also run `AllyTouchToggle.exe --diagnose` even while an older instance is running. This check never alters device or startup settings. The alpha.2 build looks for the standard hardware ID and omits Windows PowerShell progress XML from diagnostics.
 
-**For this archived prototype, leave startup off.** Its elevated task can point to an executable in a user-writable folder. Use a newer, reviewed build before opting in to startup. The following describes the original v0.3 behavior.
+### Recovery
 
-Run from a permanent local folder. On manual launch the app asks whether to start at login. Choose Yes to register an elevated interactive scheduled task; choose No to remove an existing task. Scheduled launches skip the prompt. Ctrl+Alt+F9 opens startup settings while running; alternatively run `AllyTouchToggle.exe --setup`. The task permits battery operation. Remove startup before moving or deleting the executable. Test both toggle directions before relying on startup.
+- **Ctrl+Alt+F11:** enable touch.
+- **Ctrl+Alt+F10:** try to restore touch, then quit without prompting, including if Windows returns an error or times out. Touch may still be off if Windows could not restore it; use a keyboard or mouse to relaunch the app or recover touch in Device Manager.
+- **Tray → Restore touchscreen**, or run `AllyTouchToggle.exe --restore` from the keyboard/mouse.
+- If the app is unavailable: Device Manager → Human Interface Devices → HID-compliant touch screen → Enable device. Do not disable other HID devices.
+- A forced quit or crash may leave touch disabled until Windows or another launch restores it. Restoration is attempted when the app launches, including at sign-in if enabled; it cannot protect the Windows sign-in screen before the app starts.
 
-## Build
-Go 1.20+ on Windows, or cross-compile from another OS:
+The device code only changes the exact touch-screen HID hardware ID, refuses multiple matching devices, and checks Windows' problem code before reporting success. Unknown/error states are not presented as enabled or disabled, and F17 does not disable from an unknown state; restore first. A held key does not repeat.
 
-```sh
-GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags='-H windowsgui -s -w' -o AllyTouchToggle.exe main.go
+## Startup and tray
+
+Right-click the icon for **Toggle touchscreen**, **Restore touchscreen**, **Start with Windows**, and **Restore touch and quit**. For startup settings, you can also press **Ctrl+Alt+F9** or open the app with `--setup` when it is not already running. A startup checkmark reflects the current user's task.
+
+Startup is off by default. If you opt in, the app places a copy of the running executable in a newly created, administrator-controlled folder named `Ally Touch Toggle-<random suffix>` in Program Files. The elevated task runs that protected copy for your current Windows identity at sign-in, never an executable you can replace from Downloads. The app does not overwrite existing files or start automatically without your consent. Turning startup off removes the task; its protected copy remains on disk. When testing a newer candidate, turn startup off, restore touch and exit the old instance, then opt in from the newer executable to update the startup copy. Use the same Windows administrator account you sign in with.
+
+## Automated builds
+
+[GitHub Actions](https://github.com/joaocoelho2/ally-touch-toggle/actions/workflows/windows.yml) packages unsigned Windows x64 test artifacts, a checksum and the [handheld checklist](docs/HANDHELD-TEST.md). An artifact is not a tested release.
+
+## Build and verification
+
+With Go 1.24 or newer:
+
+```powershell
+$env:GOOS = 'windows'
+$env:GOARCH = 'amd64'
+$env:CGO_ENABLED = '0'
+go test ./...
+go vet ./...
+go build -trimpath -buildvcs=false -ldflags '-H windowsgui -s -w' -o AllyTouchToggle.exe .
+Get-FileHash -Algorithm SHA256 .\AllyTouchToggle.exe
 ```
 
-On Windows PowerShell, set `$env:GOOS='windows'; $env:GOARCH='amd64'; $env:CGO_ENABLED='0'` before running the go build command above without the environment prefix.
+On Linux/macOS, first run `go test ./...` natively, then prefix the `go vet` and `go build` commands with `GOOS=windows GOARCH=amd64 CGO_ENABLED=0`. The checked-in Windows resource contains the app icon and DPI manifest. If you edit the resources, regenerate it with `python3 tools/generate_resources.py`; regeneration uses only Python's standard library. Python is not needed to build or run a source checkout with the resource already present.
 
-## Test builds
+Run `AllyTouchToggle.exe --ui-preview` on an interactive Windows desktop to exercise the tray and notifications without elevation or any touchscreen or startup change. In the preview, the app simulates device state and startup in memory. An automated, interactive-desktop-only smoke run is available:
 
-[GitHub Actions](https://github.com/joaocoelho2/ally-touch-toggle/actions/workflows/windows.yml) packages an unsigned Windows x64 test artifact and a SHA-256 checksum. Use the [Ally X checklist](docs/HANDHELD-TEST.md). An Actions artifact is not a tested release.
+```powershell
+$p = Start-Process -FilePath '.\AllyTouchToggle.exe' -ArgumentList '--ui-smoke' -Wait -PassThru
+$p.ExitCode
+```
 
-## Status
-Prototype, cross-compiled but not runtime-tested on Windows or WinHanced. Unsigned executable; Windows may warn. No network access or telemetry is implemented. Source is provided under the [MIT license](LICENSE).
+Exit 0 means the simulated tray, notification dismissal, recovery and tray icon removal passed. It is not a hardware test. Neither mode creates a task or touches device settings. Do not publish a release or label this build stable until the maintainer has confirmed the real handheld tests above on the target Ally X.
+
+MIT licensed.
