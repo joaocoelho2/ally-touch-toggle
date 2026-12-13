@@ -1,6 +1,6 @@
 # Ally Touch Toggle
 
-**v0.4.0-alpha.3 · Experimental · Unsigned · Awaiting on-device testing**
+**v0.4.0-alpha.4 · Experimental · Unsigned · Awaiting on-device testing**
 
 A lightweight Windows 11 x64 utility for the ROG Xbox Ally X and similar handhelds with a single standards-compliant HID touchscreen. It uses native Windows APIs and the built-in Windows PowerShell, PnpDevice and ScheduledTasks modules. No AutoHotkey, controller driver, separate runtime, account, network access or telemetry. WinHanced is only needed if you want to map your Ally's rear paddle to F17 through it.
 
@@ -20,7 +20,7 @@ In the tray, use **Check touchscreen (read-only)**, then open **Last diagnostic�
 ### Recovery
 
 - **Ctrl+Alt+F11:** enable touch.
-- **Ctrl+Alt+F10:** restore touch and quit. If Windows cannot confirm restoration, the app explains why it stayed open and asks whether to quit anyway. The safer choice, No, is selected by default.
+- **Ctrl+Alt+F10:** try to restore touch, then quit without prompting, including if Windows returns an error or times out. Touch may still be off if Windows could not restore it; use a keyboard or mouse to relaunch the app or recover touch in Device Manager.
 - **Tray → Restore touchscreen**, or run `AllyTouchToggle.exe --restore` from the keyboard/mouse.
 - If the app is unavailable: Device Manager → Human Interface Devices → HID-compliant touch screen → Enable device. Do not disable other HID devices.
 - A forced quit or crash may leave touch disabled until Windows or another launch restores it. Restoration is attempted when the app launches, including at sign-in if enabled; it cannot protect the Windows sign-in screen before the app starts.

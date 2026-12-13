@@ -3,7 +3,7 @@ package main
 import "fmt"
 
 const appName = "Ally Touch Toggle"
-const version = "0.4.0-alpha.3"
+const version = "0.4.0-alpha.4"
 
 const (
 	idToggle  = 1
@@ -51,15 +51,15 @@ func nextRecovery(pending, op uintptr) uintptr {
 	return pending
 }
 
-// Repeated Quit presses during the same restoration must not launch another
-// attempt or another confirmation dialog.
-func queueDuringOperation(active, pending, requested uintptr) uintptr {
-	if active == idExit && requested == idExit {
-		return pending
-	}
-	return nextRecovery(pending, requested)
+type outcome struct {
+	op      uintptr
+	state   touchState
+	startup bool
+	err     error
 }
 
-func canQuit(state touchState, restoreErr error, explicitlyConfirmed bool) bool {
-	return (state == touchOn && restoreErr == nil) || explicitlyConfirmed
+// Quit is an action, not a particular successful device state. Not even a
+// failed or timed-out restoration should keep the app open.
+func (r outcome) finishesQuit() bool {
+	return r.op == idExit
 }

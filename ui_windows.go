@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"runtime"
 	"syscall"
@@ -29,9 +30,13 @@ const (
 	wmOfferStartup  = 0x8003
 	wmSmoke         = 0x8004
 
-	notifyTimer = 1
-	smokeTimer  = 2
-	notifyMS    = 2000
+	notifyTimer    = 1
+	smokeTimer     = 2
+	exitGraceTimer = 3
+	exitLimitTimer = 4
+	notifyMS       = 2000
+	exitGraceMS    = 900
+	exitLimitMS    = 12000
 
 	opInitial       = 100
 	opStartupStatus = 101
@@ -85,16 +90,11 @@ type notifyIconData struct {
 	BalloonIcon         uintptr
 }
 
-type outcome struct {
-	op      uintptr
-	state   touchState
-	startup bool
-	err     error
-}
 type app struct {
 	instance, mainWindow, overlay, icon, taskbarCreated uintptr
 	ownIcon, trayAdded                                  bool
-	confirmingExit, quitting                            bool
+	exitRequested, quitting                             bool
+	cancelWork                                          context.CancelFunc
 	preview, smoke, setupAfterLaunch                    bool
 	smokePhase                                          int
 	smokeError                                          error
@@ -260,6 +260,11 @@ func (a *app) quit() {
 		return
 	}
 	a.quitting = true
+	win("KillTimer", a.mainWindow, exitGraceTimer)
+	win("KillTimer", a.mainWindow, exitLimitTimer)
+	if a.cancelWork != nil {
+		a.cancelWork()
+	}
 	a.removeTray()
 	win("PostQuitMessage", 0)
 }
@@ -316,6 +321,19 @@ func wndProc(h uintptr, m uint32, w, l uintptr) uintptr {
 			}
 			return 0
 		case wmTimer:
+			if w == exitGraceTimer {
+				win("KillTimer", h, exitGraceTimer)
+				if a.exitRequested && a.working != idExit && a.cancelWork != nil {
+					a.cancelWork()
+				}
+				return 0
+			}
+			if w == exitLimitTimer {
+				if a.exitRequested {
+					a.quit()
+				}
+				return 0
+			}
 			if w == smokeTimer && a.smoke {
 				a.smokeError = fmt.Errorf("smoke: test deadline exceeded")
 				win("PostQuitMessage", 1)
@@ -360,27 +378,46 @@ func wndProc(h uintptr, m uint32, w, l uintptr) uintptr {
 }
 
 func (a *app) enqueue(op uintptr) {
-	if a.confirmingExit || a.quitting {
+	if a.quitting || (a.exitRequested && op != idExit) {
 		return
 	}
 	if op != opInitial && op != opCheck && op != idRestore && op != idToggle && op != idExit && op != opStartupStatus && op != opStartupOn && op != opStartupOff {
 		return
 	}
-	if a.working != 0 {
-		a.pending = queueDuringOperation(a.working, a.pending, op)
-		return
-	}
 	if op == idExit {
-		a.show("Restoring touch before quitting…", touchUnknown)
+		if !a.exitRequested {
+			a.exitRequested = true
+			a.pending = 0
+			a.show("Restoring touch before quitting…", touchUnknown)
+			win("SetTimer", a.mainWindow, exitLimitTimer, exitLimitMS, 0)
+			if a.working != 0 {
+				// Let an in-flight device change finish briefly before
+				// cancelling it and making the final restore attempt.
+				if win("SetTimer", a.mainWindow, exitGraceTimer, exitGraceMS, 0) == 0 && a.cancelWork != nil {
+					a.cancelWork()
+				}
+				return
+			}
+		} else if a.working != 0 {
+			return
+		}
+		win("KillTimer", a.mainWindow, exitGraceTimer)
+	}
+	if a.working != 0 {
+		a.pending = nextRecovery(a.pending, op)
+		return
 	}
 	if op == idToggle && a.lastState == touchUnknown {
 		a.show("Touch not confirmed. Check the tray.", touchUnknown)
 		return
 	}
 	a.working = op
+	ctx, cancel := context.WithCancel(context.Background())
+	a.cancelWork = cancel
 	h := a.mainWindow
 	preview, state, on := a.preview, a.lastState, a.startupOn
 	go func() {
+		defer cancel()
 		r := outcome{op: op}
 		switch op {
 		case opStartupStatus, opStartupOn, opStartupOff:
@@ -394,7 +431,7 @@ func (a *app) enqueue(op uintptr) {
 			if preview {
 				r.startup = op == opStartupOn || (op == opStartupStatus && on)
 			} else {
-				r.startup, r.err = startup(mode)
+				r.startup, r.err = startup(ctx, mode)
 			}
 		default:
 			if preview {
@@ -403,7 +440,11 @@ func (a *app) enqueue(op uintptr) {
 					r.state = touchOff
 				}
 			} else {
-				r.state, r.err = touchAction(op != idToggle, op == opCheck)
+				limit := 25 * time.Second
+				if op == idExit {
+					limit = 8 * time.Second
+				}
+				r.state, r.err = runTouch(ctx, limit, op != idToggle, op == opCheck)
 			}
 		}
 		a.results <- r
@@ -413,6 +454,21 @@ func (a *app) enqueue(op uintptr) {
 
 func (a *app) finished(r outcome) {
 	a.working = 0
+	a.cancelWork = nil
+	if a.quitting {
+		return
+	}
+	if r.finishesQuit() {
+		a.quit()
+		if a.smoke && a.trayAdded {
+			a.smokeError = fmt.Errorf("smoke: Explorer did not acknowledge tray icon deletion")
+		}
+		return
+	}
+	if a.exitRequested {
+		a.enqueue(idExit)
+		return
+	}
 	switch r.op {
 	case opStartupStatus, opStartupOn, opStartupOff:
 		a.startupKnown = r.err == nil
@@ -439,22 +495,6 @@ func (a *app) finished(r outcome) {
 		a.lastState = r.state
 		a.lastTouchError = r.err
 		a.show(r.state.label(), r.state)
-		if r.op == idExit {
-			if canQuit(r.state, r.err, false) {
-				a.quit()
-				return
-			}
-			a.confirmingExit = true
-			// A native Yes/No box: No is the default, so Enter never
-			// quits with an unconfirmed touchscreen by accident.
-			const yesNoWarningDefaultNo = 0x00000134
-			reply := dialog(a.mainWindow, "Windows couldn't confirm that touch was restored. Touch might still be off.\r\n\r\nOnly quit anyway if touch already works or you have a working keyboard or mouse connected.\r\n\r\nQuit anyway?", yesNoWarningDefaultNo)
-			a.confirmingExit = false
-			if canQuit(r.state, r.err, reply == 6) {
-				a.quit()
-				return
-			}
-		}
 		if a.setupAfterLaunch && r.op == opInitial {
 			a.setupAfterLaunch = false
 			win("PostMessageW", a.mainWindow, wmOfferStartup, 0, 0)
@@ -476,7 +516,7 @@ func (a *app) finished(r outcome) {
 }
 
 func (a *app) offerStartup() {
-	if a.confirmingExit || a.quitting {
+	if a.exitRequested || a.quitting {
 		return
 	}
 	if a.working != 0 {
@@ -537,7 +577,7 @@ func (a *app) addOrRefreshTray(add bool) {
 }
 
 func (a *app) menu(x, y int32) {
-	if a.confirmingExit || a.quitting {
+	if a.exitRequested || a.quitting {
 		return
 	}
 	h := win("CreatePopupMenu")
@@ -714,10 +754,7 @@ func (a *app) advanceSmoke(timer uintptr) {
 			fail("recovery overlay missing")
 			return
 		}
-		a.quit()
-		if a.trayAdded {
-			a.smokeError = fmt.Errorf("smoke: Explorer did not acknowledge tray icon deletion")
-		}
+		a.enqueue(idExit)
 	default:
 		fail("unexpected event")
 	}

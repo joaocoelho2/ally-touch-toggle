@@ -31,27 +31,20 @@ func TestRecoveryQueue(t *testing.T) {
 	}
 }
 
-func TestQuitSafety(t *testing.T) {
-	failure := errors.New("failed to restore")
-	if !canQuit(touchOn, nil, false) {
-		t.Fatal("confirmed touch should allow a normal exit")
+func TestQuitRegardlessOfRestoreResult(t *testing.T) {
+	failure := errors.New("restore failed or timed out")
+	for _, r := range []outcome{
+		{op: idExit, state: touchOn},
+		{op: idExit, state: touchOff, err: failure},
+		{op: idExit, state: touchUnknown, err: failure},
+	} {
+		if !r.finishesQuit() {
+			t.Fatalf("quit stayed open after result %#v", r)
+		}
 	}
-	if canQuit(touchOff, nil, false) || canQuit(touchUnknown, failure, false) || canQuit(touchOn, failure, false) {
-		t.Fatal("off, failed, or unknown touch must require explicit consent")
-	}
-	if !canQuit(touchUnknown, failure, true) {
-		t.Fatal("explicit confirmation should allow exit even if Windows reports an error")
-	}
-}
-
-func TestQuitQueue(t *testing.T) {
-	if got := queueDuringOperation(idExit, 0, idExit); got != 0 {
-		t.Fatalf("duplicate Quit queued as %v", got)
-	}
-	if got := queueDuringOperation(idToggle, 0, idExit); got != idExit {
-		t.Fatalf("Quit was lost while toggle was running: %v", got)
-	}
-	if got := queueDuringOperation(idExit, 0, idRestore); got != idRestore {
-		t.Fatalf("separately requested recovery was lost: %v", got)
+	for _, op := range []uintptr{idToggle, idRestore, idStartup} {
+		if (outcome{op: op, state: touchUnknown, err: failure}).finishesQuit() {
+			t.Fatalf("ordinary operation %d triggered app exit", op)
+		}
 	}
 }

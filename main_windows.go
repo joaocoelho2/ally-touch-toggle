@@ -39,7 +39,7 @@ func windowsSystemDir() (string, error) {
 	return syscall.UTF16ToString(buf[:n]), nil
 }
 
-func powershell(script string) (string, error) {
+func powershell(parent context.Context, limit time.Duration, script string) (string, error) {
 	script = `
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $ProgressPreference = 'SilentlyContinue'
@@ -60,7 +60,7 @@ try {
 	for i, x := range v {
 		binary.LittleEndian.PutUint16(b[i*2:], x)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(parent, limit)
 	defer cancel()
 	c := exec.CommandContext(ctx, filepath.Join(dir, "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", base64.StdEncoding.EncodeToString(b))
 	// Use a neutral working directory and only inbox modules in the
@@ -70,11 +70,16 @@ try {
 	c.Env = os.Environ()
 	c.Env = append(c.Env, "PATH="+dir, "PSModulePath="+filepath.Join(psHome, "Modules"), "PSModuleAnalysisCachePath=NUL")
 	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	// A child inheriting an output handle must not block cancellation.
+	c.WaitDelay = 750 * time.Millisecond
 	var stderr bytes.Buffer
 	c.Stderr = &stderr
 	o, err := c.Output()
 	out := strings.TrimSpace(strings.TrimPrefix(string(o), "\ufeff"))
-	if ctx.Err() != nil {
+	if ctx.Err() == context.Canceled {
+		return "", ctx.Err()
+	}
+	if ctx.Err() == context.DeadlineExceeded {
 		return "", errors.New("Windows did not respond in time")
 	}
 	if err != nil {
@@ -108,6 +113,10 @@ func touch(restore bool) (touchState, error) {
 }
 
 func touchAction(restore, readOnly bool) (touchState, error) {
+	return runTouch(context.Background(), 25*time.Second, restore, readOnly)
+}
+
+func runTouch(ctx context.Context, limit time.Duration, restore, readOnly bool) (touchState, error) {
 	s := touchscreen
 	if readOnly {
 		s += `if($code -eq 22){'OFF'}else{'ON'}`
@@ -124,7 +133,7 @@ if($code -eq 22){Enable-PnpDevice -InstanceId $id -Confirm:$false; WaitState 0; 
   }
 }`
 	}
-	out, err := powershell(s)
+	out, err := powershell(ctx, limit, s)
 	if err != nil {
 		return touchUnknown, err
 	}
@@ -213,7 +222,7 @@ $user=$identity.User.Value;
 $name='AllyTouchToggle-'+$user;
 `
 
-func startup(mode string) (bool, error) {
+func startup(ctx context.Context, mode string) (bool, error) {
 	s := task
 	target := ""
 	switch mode {
@@ -237,7 +246,7 @@ if($t){Unregister-ScheduledTask -InputObject $t -Confirm:$false}; 'OFF'`
 		s += `$t=Get-ScheduledTask -TaskPath '' -TaskName $name -ErrorAction SilentlyContinue;
 if($t -and $t.State -ne 'Disabled' -and (Test-Path -LiteralPath $t.Actions.Execute -PathType Leaf)){'ON'}else{'OFF'}`
 	}
-	o, err := powershell(s)
+	o, err := powershell(ctx, 25*time.Second, s)
 	// If Task Scheduler's response was uncertain, keep its executable and
 	// let the user check/remove the task. Do not leave a task with no target.
 	if err != nil {
