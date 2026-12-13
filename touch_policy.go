@@ -3,7 +3,7 @@ package main
 import "fmt"
 
 const appName = "Ally Touch Toggle"
-const version = "0.4.0-alpha.1"
+const version = "0.4.0-alpha.2"
 
 const (
 	idToggle  = 1

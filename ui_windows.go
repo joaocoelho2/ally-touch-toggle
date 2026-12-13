@@ -37,6 +37,7 @@ const (
 	opStartupStatus = 101
 	opStartupOn     = 102
 	opStartupOff    = 103
+	opCheck         = 104
 )
 
 type rect struct{ Left, Top, Right, Bottom int32 }
@@ -101,7 +102,7 @@ type app struct {
 	startupKnown, startupOn                             bool
 	statusText                                          string
 	displayTone                                         touchState
-	lastError                                           error
+	lastError, lastTouchError                           error
 	offerAfterCheck                                     bool
 	noticeUntil                                         time.Time
 	trayV4                                              bool
@@ -336,7 +337,7 @@ func wndProc(h uintptr, m uint32, w, l uintptr) uintptr {
 }
 
 func (a *app) enqueue(op uintptr) {
-	if op != opInitial && op != idRestore && op != idToggle && op != idExit && op != opStartupStatus && op != opStartupOn && op != opStartupOff {
+	if op != opInitial && op != opCheck && op != idRestore && op != idToggle && op != idExit && op != opStartupStatus && op != opStartupOn && op != opStartupOff {
 		return
 	}
 	if a.working != 0 {
@@ -344,7 +345,7 @@ func (a *app) enqueue(op uintptr) {
 		return
 	}
 	if op == idToggle && a.lastState == touchUnknown {
-		a.show("Restore touch before toggling", touchUnknown)
+		a.show("Touch not confirmed. Check the tray.", touchUnknown)
 		return
 	}
 	a.working = op
@@ -369,11 +370,11 @@ func (a *app) enqueue(op uintptr) {
 		default:
 			if preview {
 				r.state = touchOn
-				if op == idToggle && state == touchOn {
+				if (op == idToggle && state == touchOn) || (op == opCheck && state == touchOff) {
 					r.state = touchOff
 				}
 			} else {
-				r.state, r.err = touch(op != idToggle)
+				r.state, r.err = touchAction(op != idToggle, op == opCheck)
 			}
 		}
 		a.results <- r
@@ -407,9 +408,7 @@ func (a *app) finished(r outcome) {
 		}
 	default:
 		a.lastState = r.state
-		if r.err != nil {
-			a.lastError = r.err
-		}
+		a.lastTouchError = r.err
 		a.show(r.state.label(), r.state)
 		if r.op == idExit && r.state == touchOn {
 			win("PostQuitMessage", 0)
@@ -513,6 +512,11 @@ func (a *app) menu(x, y int32) {
 		toggleFlags = 1
 	}
 	add(toggleFlags, idToggle, "Toggle touchscreen\tF17")
+	checkFlags := uintptr(0)
+	if a.working != 0 {
+		checkFlags = 1
+	}
+	add(checkFlags, opCheck, "Check touchscreen (read-only)")
 	add(0, idRestore, "Restore touchscreen\tCtrl+Alt+F11")
 	startFlags := uintptr(0)
 	if a.startupOn {
@@ -522,7 +526,7 @@ func (a *app) menu(x, y int32) {
 		startFlags |= 1
 	}
 	add(startFlags, idStartup, "Start with Windows")
-	if a.lastError != nil {
+	if a.lastTouchError != nil || a.lastError != nil {
 		add(0, 10, "Last diagnostic…")
 	}
 	add(0x800, 0, "")
@@ -534,7 +538,13 @@ func (a *app) menu(x, y int32) {
 	case idStartup:
 		a.offerStartup()
 	case 10:
-		dialog(a.mainWindow, a.lastError.Error(), 0x40)
+		detail := a.lastTouchError
+		if detail == nil {
+			detail = a.lastError
+		}
+		if detail != nil {
+			dialog(a.mainWindow, detail.Error(), 0x40)
+		}
 	default:
 		a.enqueue(cmd)
 	}

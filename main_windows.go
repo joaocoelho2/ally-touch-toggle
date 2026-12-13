@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -39,6 +40,17 @@ func windowsSystemDir() (string, error) {
 }
 
 func powershell(script string) (string, error) {
+	script = `
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$ProgressPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
+try {
+` + script + `
+} catch {
+  [Console]::Error.WriteLine('ATT_ERROR: ' + ($_.Exception.Message -replace '[\r\n]+', ' '))
+  exit 1
+}
+`
 	dir, err := windowsSystemDir()
 	if err != nil {
 		return "", err
@@ -50,7 +62,7 @@ func powershell(script string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
-	c := exec.CommandContext(ctx, filepath.Join(dir, "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(b))
+	c := exec.CommandContext(ctx, filepath.Join(dir, "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", base64.StdEncoding.EncodeToString(b))
 	// Use a neutral working directory and only inbox modules in the
 	// elevated process, including inside the opted-in logon task.
 	psHome := filepath.Join(dir, "WindowsPowerShell", "v1.0")
@@ -58,25 +70,28 @@ func powershell(script string) (string, error) {
 	c.Env = os.Environ()
 	c.Env = append(c.Env, "PATH="+dir, "PSModulePath="+filepath.Join(psHome, "Modules"), "PSModuleAnalysisCachePath=NUL")
 	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-	o, err := c.CombinedOutput()
-	out := strings.TrimSpace(string(o))
+	var stderr bytes.Buffer
+	c.Stderr = &stderr
+	o, err := c.Output()
+	out := strings.TrimSpace(strings.TrimPrefix(string(o), "\ufeff"))
 	if ctx.Err() != nil {
 		return "", errors.New("Windows did not respond in time")
 	}
 	if err != nil {
-		return "", fmt.Errorf("%w: %s", err, out)
+		return "", psDiagnostic(stderr.String(), err)
 	}
 	return out, nil
 }
 
-// Match exact HID usage, fail closed for absent/ambiguous targets, and verify
-// Device Manager's problem code. Touchpads and other HID devices cannot match.
+// HIDClass publishes top-level collection usages as hardware IDs. Match only
+// the documented digitizer/touchscreen usage and fail closed on ambiguity.
 const touchscreen = `$ErrorActionPreference='Stop';
-$d=@(Get-PnpDevice -Class HIDClass -PresentOnly | Where-Object {
-  $p=Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName 'DEVPKEY_Device_CompatibleIds' -ErrorAction SilentlyContinue
+$hid=@(Get-PnpDevice -Class HIDClass -PresentOnly);
+$d=@($hid | Where-Object {
+  $p=Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName 'DEVPKEY_Device_HardwareIds' -ErrorAction SilentlyContinue
   $p.Data -contains 'HID_DEVICE_UP:000D_U:0004'
 });
-if($d.Count -ne 1){throw "Expected exactly one present HID touchscreen; found $($d.Count)."}
+if($d.Count -ne 1){throw "Expected one HID touchscreen (usage 000D:0004); found $($d.Count) among $($hid.Count) present HID devices."}
 $id=$d[0].InstanceId;
 function State { (Get-PnpDeviceProperty -InstanceId $id -KeyName 'DEVPKEY_Device_ProblemCode').Data }
 function WaitState($want) {
@@ -84,12 +99,19 @@ function WaitState($want) {
   throw 'Touchscreen change was not confirmed.'
 }
 $code=State;
-if($null -eq $code -or $code -notin @(0,22)){throw "Unexpected touchscreen problem code: $code."}
+if($null -eq $code){throw "Windows did not report a problem code for the touchscreen."};
+if($code -notin @(0,22)){throw "Unexpected touchscreen problem code: $code."}
 `
 
 func touch(restore bool) (touchState, error) {
+	return touchAction(restore, false)
+}
+
+func touchAction(restore, readOnly bool) (touchState, error) {
 	s := touchscreen
-	if restore {
+	if readOnly {
+		s += `if($code -eq 22){'OFF'}else{'ON'}`
+	} else if restore {
 		s += `if($code -eq 22){Enable-PnpDevice -InstanceId $id -Confirm:$false; WaitState 0}; 'ON'`
 	} else {
 		s += `
@@ -245,6 +267,15 @@ func main() {
 		if err := runSmoke(); err != nil {
 			_, _ = fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
+		}
+		return
+	case "--diagnose":
+		// Read-only, with no elevation, hotkeys, tray mutex or startup change.
+		state, err := touchAction(false, true)
+		if err != nil {
+			dialog(0, "Read-only touchscreen check\r\n\r\n"+err.Error(), 0x30)
+		} else {
+			dialog(0, "Read-only touchscreen check\r\n\r\n"+state.label(), 0x40)
 		}
 		return
 	case "--ui-preview":
