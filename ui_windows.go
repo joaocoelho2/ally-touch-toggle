@@ -94,6 +94,7 @@ type outcome struct {
 type app struct {
 	instance, mainWindow, overlay, icon, taskbarCreated uintptr
 	ownIcon, trayAdded                                  bool
+	confirmingExit, quitting                            bool
 	preview, smoke, setupAfterLaunch                    bool
 	smokePhase                                          int
 	smokeError                                          error
@@ -239,11 +240,33 @@ func runUI(preview, smoke, setup bool) error {
 	return a.smokeError
 }
 
-func (a *app) cleanup() {
-	if a.trayAdded {
-		d := a.iconData()
-		shell32.NewProc("Shell_NotifyIconW").Call(2, uintptr(unsafe.Pointer(&d)))
+// Delete while the owner window is still valid. Reuse precisely the hWnd
+// and icon ID used to add it, without unrelated icon flags.
+func (a *app) removeTray() {
+	if !a.trayAdded || a.mainWindow == 0 {
+		return
 	}
+	d := notifyIconData{Size: uint32(unsafe.Sizeof(notifyIconData{})), Window: a.mainWindow, ID: 1}
+	const nimDelete = 2
+	ok, _, _ := shell32.NewProc("Shell_NotifyIconW").Call(nimDelete, uintptr(unsafe.Pointer(&d)))
+	runtime.KeepAlive(d)
+	if ok != 0 {
+		a.trayAdded = false
+	}
+}
+
+func (a *app) quit() {
+	if a.quitting {
+		return
+	}
+	a.quitting = true
+	a.removeTray()
+	win("PostQuitMessage", 0)
+}
+
+func (a *app) cleanup() {
+	// Retry deletion during cleanup only if Explorer did not acknowledge it.
+	a.removeTray()
 	for i := uintptr(1); i <= 4; i++ {
 		win("UnregisterHotKey", a.mainWindow, i)
 	}
@@ -337,12 +360,18 @@ func wndProc(h uintptr, m uint32, w, l uintptr) uintptr {
 }
 
 func (a *app) enqueue(op uintptr) {
+	if a.confirmingExit || a.quitting {
+		return
+	}
 	if op != opInitial && op != opCheck && op != idRestore && op != idToggle && op != idExit && op != opStartupStatus && op != opStartupOn && op != opStartupOff {
 		return
 	}
 	if a.working != 0 {
-		a.pending = nextRecovery(a.pending, op)
+		a.pending = queueDuringOperation(a.working, a.pending, op)
 		return
+	}
+	if op == idExit {
+		a.show("Restoring touch before quitting…", touchUnknown)
 	}
 	if op == idToggle && a.lastState == touchUnknown {
 		a.show("Touch not confirmed. Check the tray.", touchUnknown)
@@ -410,9 +439,21 @@ func (a *app) finished(r outcome) {
 		a.lastState = r.state
 		a.lastTouchError = r.err
 		a.show(r.state.label(), r.state)
-		if r.op == idExit && r.state == touchOn {
-			win("PostQuitMessage", 0)
-			return
+		if r.op == idExit {
+			if canQuit(r.state, r.err, false) {
+				a.quit()
+				return
+			}
+			a.confirmingExit = true
+			// A native Yes/No box: No is the default, so Enter never
+			// quits with an unconfirmed touchscreen by accident.
+			const yesNoWarningDefaultNo = 0x00000134
+			reply := dialog(a.mainWindow, "Windows couldn't confirm that touch was restored. Touch might still be off.\r\n\r\nOnly quit anyway if touch already works or you have a working keyboard or mouse connected.\r\n\r\nQuit anyway?", yesNoWarningDefaultNo)
+			a.confirmingExit = false
+			if canQuit(r.state, r.err, reply == 6) {
+				a.quit()
+				return
+			}
 		}
 		if a.setupAfterLaunch && r.op == opInitial {
 			a.setupAfterLaunch = false
@@ -435,6 +476,9 @@ func (a *app) finished(r outcome) {
 }
 
 func (a *app) offerStartup() {
+	if a.confirmingExit || a.quitting {
+		return
+	}
 	if a.working != 0 {
 		if a.working == opStartupStatus {
 			a.offerAfterCheck = true
@@ -473,6 +517,9 @@ func (a *app) iconData() notifyIconData {
 }
 
 func (a *app) addOrRefreshTray(add bool) {
+	if a.quitting {
+		return
+	}
 	d := a.iconData()
 	if add || !a.trayAdded {
 		r, _, _ := shell32.NewProc("Shell_NotifyIconW").Call(0, uintptr(unsafe.Pointer(&d)))
@@ -490,6 +537,9 @@ func (a *app) addOrRefreshTray(add bool) {
 }
 
 func (a *app) menu(x, y int32) {
+	if a.confirmingExit || a.quitting {
+		return
+	}
 	h := win("CreatePopupMenu")
 	if h == 0 {
 		return
@@ -530,7 +580,7 @@ func (a *app) menu(x, y int32) {
 		add(0, 10, "Last diagnostic…")
 	}
 	add(0x800, 0, "")
-	add(0, idExit, "Restore touch and exit\tCtrl+Alt+F10")
+	add(0, idExit, "Restore touch and quit\tCtrl+Alt+F10")
 	win("SetForegroundWindow", a.mainWindow)
 	cmd := win("TrackPopupMenu", h, 0x0102, uintptr(x), uintptr(y), 0, a.mainWindow, 0)
 	win("PostMessageW", a.mainWindow, 0, 0, 0)
@@ -664,7 +714,10 @@ func (a *app) advanceSmoke(timer uintptr) {
 			fail("recovery overlay missing")
 			return
 		}
-		win("PostQuitMessage", 0)
+		a.quit()
+		if a.trayAdded {
+			a.smokeError = fmt.Errorf("smoke: Explorer did not acknowledge tray icon deletion")
+		}
 	default:
 		fail("unexpected event")
 	}

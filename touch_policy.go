@@ -3,7 +3,7 @@ package main
 import "fmt"
 
 const appName = "Ally Touch Toggle"
-const version = "0.4.0-alpha.2"
+const version = "0.4.0-alpha.3"
 
 const (
 	idToggle  = 1
@@ -49,4 +49,17 @@ func nextRecovery(pending, op uintptr) uintptr {
 		return op
 	}
 	return pending
+}
+
+// Repeated Quit presses during the same restoration must not launch another
+// attempt or another confirmation dialog.
+func queueDuringOperation(active, pending, requested uintptr) uintptr {
+	if active == idExit && requested == idExit {
+		return pending
+	}
+	return nextRecovery(pending, requested)
+}
+
+func canQuit(state touchState, restoreErr error, explicitlyConfirmed bool) bool {
+	return (state == touchOn && restoreErr == nil) || explicitlyConfirmed
 }

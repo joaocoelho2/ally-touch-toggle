@@ -1,6 +1,6 @@
 # Ally Touch Toggle
 
-**v0.4.0-alpha.2 · Experimental · Unsigned · Awaiting on-device testing**
+**v0.4.0-alpha.3 · Experimental · Unsigned · Awaiting on-device testing**
 
 A lightweight Windows 11 x64 utility for the ROG Xbox Ally X and similar handhelds with a single standards-compliant HID touchscreen. It uses native Windows APIs and the built-in Windows PowerShell, PnpDevice and ScheduledTasks modules. No AutoHotkey, controller driver, separate runtime, account, network access or telemetry. WinHanced is only needed if you want to map your Ally's rear paddle to F17 through it.
 
@@ -20,7 +20,7 @@ In the tray, use **Check touchscreen (read-only)**, then open **Last diagnostic�
 ### Recovery
 
 - **Ctrl+Alt+F11:** enable touch.
-- **Ctrl+Alt+F10:** enable touch and exit; it stays open if restoration cannot be confirmed.
+- **Ctrl+Alt+F10:** restore touch and quit. If Windows cannot confirm restoration, the app explains why it stayed open and asks whether to quit anyway. The safer choice, No, is selected by default.
 - **Tray → Restore touchscreen**, or run `AllyTouchToggle.exe --restore` from the keyboard/mouse.
 - If the app is unavailable: Device Manager → Human Interface Devices → HID-compliant touch screen → Enable device. Do not disable other HID devices.
 - A forced quit or crash may leave touch disabled until Windows or another launch restores it. Restoration is attempted when the app launches, including at sign-in if enabled; it cannot protect the Windows sign-in screen before the app starts.
@@ -29,7 +29,7 @@ The device code only changes the exact touch-screen HID hardware ID, refuses mul
 
 ## Startup and tray
 
-Right-click the icon for **Toggle touchscreen**, **Restore touchscreen**, **Start with Windows**, and **Restore touch and exit**. For startup settings, you can also press **Ctrl+Alt+F9** or open the app with `--setup` when it is not already running. A startup checkmark reflects the current user's task.
+Right-click the icon for **Toggle touchscreen**, **Restore touchscreen**, **Start with Windows**, and **Restore touch and quit**. For startup settings, you can also press **Ctrl+Alt+F9** or open the app with `--setup` when it is not already running. A startup checkmark reflects the current user's task.
 
 Startup is off by default. If you opt in, the app places a copy of the running executable in a newly created, administrator-controlled folder named `Ally Touch Toggle-<random suffix>` in Program Files. The elevated task runs that protected copy for your current Windows identity at sign-in, never an executable you can replace from Downloads. The app does not overwrite existing files or start automatically without your consent. Turning startup off removes the task; its protected copy remains on disk. When testing a newer candidate, turn startup off, restore touch and exit the old instance, then opt in from the newer executable to update the startup copy. Use the same Windows administrator account you sign in with.
 
@@ -60,6 +60,6 @@ $p = Start-Process -FilePath '.\AllyTouchToggle.exe' -ArgumentList '--ui-smoke' 
 $p.ExitCode
 ```
 
-Exit 0 means the simulated tray, notification dismissal and recovery path passed. It is not a hardware test. Neither mode creates a task or touches device settings. Do not publish a release or label this build stable until the maintainer has confirmed the real handheld tests above on the target Ally X.
+Exit 0 means the simulated tray, notification dismissal, recovery and tray icon removal passed. It is not a hardware test. Neither mode creates a task or touches device settings. Do not publish a release or label this build stable until the maintainer has confirmed the real handheld tests above on the target Ally X.
 
 MIT licensed.
